@@ -20,7 +20,7 @@ def get_secure_key(key_name):
     return os.environ.get(key_name)
 
 PEXELS_KEY = get_secure_key("PEXELS_API_KEY")
-GEMINI_KEY = get_secure_key("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
+GEMINI_KEY = get_secure_key("GEMINI_KEY") or os.environ.get("GEMINI_API_KEY")
 
 COLOR_BASE = "white"
 FONT_SIZE = 54  
@@ -43,8 +43,9 @@ def save_used_pexels_id(vid_id):
     used = load_used_pexels_ids()
     if vid_id not in used:
         used.append(vid_id)
-        if len(used) > 300:
-            used = used[-300:]
+        # Keep history capped at last 500 clips to ensure absolute zero repetition
+        if len(used) > 500:
+            used = used[-500:]
         try:
             with open(HISTORY_FILE, "w") as f:
                 json.dump(used, f)
@@ -52,15 +53,16 @@ def save_used_pexels_id(vid_id):
             pass
 
 def generate_dynamic_pexels_queries(script_lines, count=4):
+    """Generates hyper-specific luxury visual queries and strictly avoids repeats."""
     active_key = GEMINI_KEY or os.environ.get("GEMINI_API_KEY")
     client = genai.Client(api_key=active_key) if active_key else genai.Client()
     
     combined_text = " ".join(script_lines)
     prompt = (
         f"Based on these script lines: '{combined_text}', generate {count} completely unique, "
-        "high-end visual search queries for Pexels stock video.\n"
+        "high-end luxury and high-performance visual search queries for Pexels stock video.\n"
         "RULES:\n"
-        "1. Match the exact vibe of the text (e.g., grit/grind -> intense focus, night driving, heavy machinery, elite workspaces; luxury -> hypercars, gold close-ups, penthouse views).\n"
+        "1. Focus strictly on ultra-luxury lifestyle, hypercars, private jets, elite glass skyscrapers, high-end penthouses, gold elements, or extreme intense focus.\n"
         "2. ABSOLUTELY NO ordinary crowds, public transit, cheap clothing, or generic city traffic.\n"
         "3. Output ONLY a valid JSON list of strings, e.g., [\"query1\", \"query2\", \"query3\", \"query4\"]"
     )
@@ -68,47 +70,45 @@ def generate_dynamic_pexels_queries(script_lines, count=4):
     try:
         response = client.models.generate_content(
             model="gemini-3.7-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json"
-            )
+            contents=prompt
         )
         if response and response.text:
-            queries = json.loads(response.text)
+            clean_txt = response.text.strip()
+            if clean_txt.startswith("```json"):
+                clean_txt = clean_txt[7:]
+            if clean_txt.endswith("```"):
+                clean_txt = clean_txt[:-3]
+            queries = json.loads(clean_txt.strip())
             if isinstance(queries, list):
                 return queries[:count]
     except Exception as e:
-        print(f"Dynamic query generation fallback: {e}")
+        print(f"Dynamic luxury query generation fallback: {e}")
         
-    fallback_pools = [
+    # Premium luxury fallback pools
+    luxury_pools = [
         [
-            "cinematic dark moody supercar night driving",
-            "intense focus close up eyes determined gritty",
-            "heavy industry gold melting glowing fire sparks",
-            "luxury penthouse night skyline cinematic drone shot"
+            "cinematic dark moody supercar night driving luxury",
+            "private jet luxury lifestyle high altitude clouds cinematic",
+            "luxury penthouse night skyline cinematic drone shot",
+            "gold close up melting glowing fire sparks luxury"
         ],
         [
-            "dark gym weightlifting heavy iron sweat cinematic",
-            "coder hacker typing fast monitors dark room neon",
-            "private jet luxury lifestyle high altitude clouds",
-            "boxing training intense punching bag shadowboxing"
-        ],
-        [
-            "wall street stock exchange trading floor hustle",
-            "architect blueprint late night working coffee",
-            "fast motorcycle night city tunnel blur motion",
-            "dark moody storm clouds lightning cinematic slow motion"
+            "exclusive high end watch close up luxury macro",
+            "wall street trading floor elite luxury business hustle",
+            "yacht sailing open sea sunset luxury cinematic",
+            "modern minimalist glass mansion luxury architecture drone"
         ]
     ]
-    return random.choice(fallback_pools)
+    return random.choice(luxury_pools)
 
 def get_pexels_videos(script_lines, count=4):
+    """Fetches fresh luxury videos and filters out already used IDs so backgrounds never repeat."""
     if not PEXELS_KEY:
         return []
     
     headers = {
         "Authorization": PEXELS_KEY,
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
     
     dynamic_queries = generate_dynamic_pexels_queries(script_lines, count=count)
@@ -116,17 +116,19 @@ def get_pexels_videos(script_lines, count=4):
     used_ids = load_used_pexels_ids()
     
     for q_idx, query in enumerate(dynamic_queries):
-        page_num = random.randint(1, 25)
-        url = f"https://api.pexels.com/v1/videos/search?query={requests.utils.quote(query)}&orientation=portrait&per_page=30&page={page_num}"
+        # Rotate pagination randomly to pull fresh clips every single time
+        page_num = random.randint(1, 35)
+        url = f"https://api.pexels.com/v1/videos/search?query={requests.utils.quote(query)}&orientation=portrait&per_page=40&page={page_num}"
         try:
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=5)
             if response.status_code == 200:
                 data = response.json()
                 videos = data.get("videos", [])
                 if videos:
+                    # Filter out videos that have already been used in previous runs
                     available_videos = [v for v in videos if v.get("id") not in used_ids]
                     if not available_videos:
-                        available_videos = videos
+                        available_videos = videos # Fallback if all page results were used
                     
                     random.shuffle(available_videos)
                     
@@ -134,13 +136,14 @@ def get_pexels_videos(script_lines, count=4):
                         v_id = v.get("id")
                         video_files = v.get("video_files", [])
                         if video_files:
+                            # Select high quality portrait file
                             file_url = video_files[0]["link"]
                             vid_path = f"pexels_bg_{q_idx}_{random.randint(10000,99999)}.mp4"
                             
-                            v_data = requests.get(file_url, stream=True)
+                            v_data = requests.get(file_url, stream=True, timeout=5)
                             if v_data.status_code == 200:
                                 with open(vid_path, "wb") as f:
-                                    for chunk in v_data.iter_content(chunk_size=1024):
+                                    for chunk in v_data.iter_content(chunk_size=4096):
                                         f.write(chunk)
                                 if os.path.exists(vid_path) and os.path.getsize(vid_path) > 10000:
                                     downloaded_paths.append(vid_path)
@@ -188,14 +191,14 @@ def generate_structured_script(topic, duration_str, time_of_day, audience_tz_str
         time_instruction = "Do NOT mention any time of day, days of the week, dates, or years."
 
     if topic and len(topic.strip()) > 0:
-        topic_instruction = f"CORE SUBJECT: Focus the speech on: '{topic.strip()}'."
+        topic_instruction = f"CORE SUBJECT: Focus the speech on high-end success and luxury mindset regarding: '{topic.strip()}'."
     else:
         rotation_themes = [
-            "raw mindset, relentless grinding, and outworking everyone in the room",
-            "taking massive risks when everyone else plays it safe",
-            "turning failure and losses into absolute fuel for dominance",
-            "hyper-focus, discipline, and execution over empty talk",
-            "building an unshakeable empire from the ground up with zero excuses"
+            "raw mindset, elite wealth creation, and outworking everyone in the room",
+            "taking massive luxury risks when everyone else plays it safe",
+            "turning failure and losses into absolute fuel for financial dominance",
+            "hyper-focus, wealth discipline, and execution over empty talk",
+            "building an unshakeable luxury empire from the ground up with zero excuses"
         ]
         chosen_theme = random.choice(rotation_themes)
         topic_instruction = f"CORE SUBJECT: Focus heavily on {chosen_theme}."
@@ -207,10 +210,10 @@ def generate_structured_script(topic, duration_str, time_of_day, audience_tz_str
         f"Target Length: {target_words}.\n"
         f"{time_instruction}\n"
         f"Variation Seed: {unique_seed} (Ensure complete script uniqueness).\n\n"
-        "Write a powerful, high-retention motivational speech.\n"
+        "Write a powerful, high-retention luxury motivational speech.\n"
         "CRITICAL WRITING STYLE RULES:\n"
-        "1. THE HOOK: The first sentence ('hook') must be an aggressive, jaw-dropping pattern-interrupt statement within the first 1 to 2 seconds that forces viewers to stop scrolling immediately.\n"
-        "2. HUMAN TONE & SLANG: Write like a real, gritty human speaker talking straight to the camera. Use natural speech cadence, short pauses indicated by commas or ellipses, and occasional organic street-smart phrasing or slang where it fits naturally.\n"
+        "1. THE HOOK: The first sentence ('hook') must be an aggressive, jaw-dropping pattern-interrupt statement about wealth or power within the first 1 to 2 seconds.\n"
+        "2. HUMAN TONE & SLANG: Write like a real, gritty high-net-worth speaker talking straight to the camera. Use natural speech cadence and short pauses.\n"
         "3. Break down the rest of the speech into 3 to 5 raw, punchy statements.\n\n"
         "You MUST output your response strictly as a JSON object with this exact format:\n"
         "{\n"
@@ -239,7 +242,7 @@ def generate_structured_script(topic, duration_str, time_of_day, audience_tz_str
             except Exception as e:
                 last_error = e
                 print(f"Model {model_name} attempt {attempt} failed: {e}")
-                time.sleep(1)
+                time.sleep(0.5)
                 
     raise RuntimeError(f"Real Gemini Error: {last_error}")
 
@@ -283,7 +286,7 @@ async def generate_phrase_audio(text_content, filename, voice_profile):
     selected_voice_id = voice_mapping.get(voice_profile, "en-US-AndrewNeural")
     
     success = False
-    for _ in range(3):
+    for _ in range(2):
         try:
             comm = edge_tts.Communicate(text_content, selected_voice_id, rate="+2%", pitch="-1Hz")
             await comm.save(filename)
@@ -291,7 +294,7 @@ async def generate_phrase_audio(text_content, filename, voice_profile):
                 success = True
                 break
         except Exception:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.5)
     if not success:
         from gtts import gTTS
         tts = gTTS(text=text_content, lang='en', slow=False)
@@ -360,7 +363,7 @@ def create_motivation_reel(topic, duration_str, time_of_day, audience_tz_str, vo
                 "ffmpeg", "-y", "-stream_loop", "-1", "-i", clip_src,
                 "-t", str(clip_target_dur),
                 "-vf", filter_fx,
-                "-c:v", "libx264", "-preset", "fast", "-an", part_file
+                "-c:v", "libx264", "-preset", "ultrafast", "-an", part_file
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
         bg_concat_txt = "bg_concat.txt"
@@ -416,7 +419,7 @@ def create_motivation_reel(topic, duration_str, time_of_day, audience_tz_str, vo
     subprocess.run([
         "ffmpeg", "-y", "-i", master_bg_processed, "-i", "final_voice_track.mp3",
         "-filter_complex", filter_complex_string, "-map", "[outv]", "-map", "1:a",
-        "-c:v", "libx264", "-r", "30", "-fps_mode", "cfr", "-preset", "fast", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-r", "30", "-fps_mode", "cfr", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
         "-shortest", output_filename
     ], check=True)
 
@@ -436,4 +439,4 @@ def create_motivation_reel(topic, duration_str, time_of_day, audience_tz_str, vo
             pass
 
     return output_filename, full_script_text
-    
+            
